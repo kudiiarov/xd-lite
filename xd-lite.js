@@ -714,6 +714,8 @@ function clientMain() {
   let sortKey = 'file';
   let showResolved = true;   // sidebar keeps resolved remarks visible by default
   let collapsed = new Set(); // collapsed dir paths
+  let treeMode = store('xd-lite-tree-mode'); // 'collapsed' | 'compact' | 'full' — folder display mode
+  if (!['collapsed', 'compact', 'full'].includes(treeMode)) treeMode = 'compact';
 
   // Lite remark kinds: Task (agent fixes it, checkbox is a plain toggle) and Comment.
   // Stored under the shared XD contract: task → request-changes, comment → comment.
@@ -798,13 +800,11 @@ function clientMain() {
       t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
     }
     document.documentElement.dataset.theme = t;
-    $('themeToggle').textContent = t === 'dark' ? '☀' : '☾';
   }
 
   function toggleTheme() {
     const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
     document.documentElement.dataset.theme = next;
-    $('themeToggle').textContent = next === 'dark' ? '☀' : '☾';
     store('xd-lite-theme', next);
   }
 
@@ -1377,7 +1377,26 @@ function clientMain() {
       }
       node.files.push(f);
     }
+    // Collapse chains of dirs that hold no direct files: ru/sbrt/ufs -> one row "ru/sbrt/ufs"
+    if (treeMode !== 'full') compressChains(root);
     return root;
+  }
+
+  function compressChains(node) {
+    for (const [, d] of node.dirs) {
+      compressChains(d);
+      // merge the sole child while this dir holds no direct files;
+      // the merged chain gets the full-path label ("ru/sbrt/ufs"), plain dirs keep their name
+      let merged = false;
+      while (d.files.length === 0 && d.dirs.size === 1) {
+        const child = [...d.dirs.values()][0];
+        d.path = child.path;
+        d.dirs = child.dirs;
+        d.files = child.files;
+        merged = true;
+      }
+      if (merged) d.label = d.path;
+    }
   }
 
   function openThreadCount(filePaths) {
@@ -1399,8 +1418,8 @@ function clientMain() {
       const count = openThreadCount(collectFilePaths(d));
       h += `<button class="tree-row dir" data-dir="${esc(d.path)}" style="--depth:${depth}">` +
         `<span class="tw">${isOpen ? '▾' : '▸'}</span>` +
-        `<span class="entry-name">${esc(d.path.split('/').pop())}</span>` +
-        (count ? `<span class="pill-count">${count}</span>` : '') +
+        `<span class="entry-name">${esc(d.label || d.path.split('/').pop())}</span>` +
+        (count && !isOpen ? `<span class="pill-count">${count}</span>` : '') +
         `</button>`;
       if (isOpen) h += treeHtml(d, depth + 1);
     }
@@ -1497,7 +1516,8 @@ function clientMain() {
       `<span class="badge add">+${f.adds}</span><span class="badge del">−${f.dels}</span>` +
       `<span class="flex"></span>` +
       (EXPANDABLE ? `<button class="icon-btn" data-expandall title="Expand all context">⤢</button>` : '') +
-      `<button class="icon-btn" id="viewToggle" title="${viewMode === 'split' ? 'Switch to unified view' : 'Switch to split view'}">${viewMode === 'split' ? '◫' : '☰'}</button>`;
+      `<button class="icon-btn" id="viewToggle" title="${viewMode === 'split' ? 'Switch to unified view' : 'Switch to split view'}">${viewMode === 'split' ? '◫' : '☰'}</button>` +
+      `<button class="icon-btn" id="themeToggle" title="Toggle theme">${document.documentElement.dataset.theme === 'dark' ? '☀' : '☾'}</button>`;
     if (f.binary) {
       content.innerHTML = '<div class="empty">Binary file — contents not shown.</div>';
       return;
@@ -1837,6 +1857,10 @@ function clientMain() {
       renderMain();
       return;
     }
+    if (e.target.closest('#themeToggle')) {
+      toggleTheme();
+      return;
+    }
     const gapBtn = e.target.closest('[data-gap]');
     if (gapBtn) {
       const [fi, gi] = gapBtn.dataset.gap.split(':');
@@ -1889,7 +1913,43 @@ function clientMain() {
     }
   });
 
-  $('themeToggle').addEventListener('click', toggleTheme);
+  const TREE_MODES = {
+    collapsed: { icon: '▸', title: 'All folders collapsed. Click for compact chains (ru/sbrt/ufs).' },
+    compact:   { icon: '»', title: 'Compact tree — folders without own edits collapsed into one row, folders open. Click to expand everything.' },
+    full:      { icon: '≡', title: 'Full hierarchy, everything expanded. Click to collapse all folders.' },
+  };
+  function applyTreeMode(mode) {
+    treeMode = mode;
+    store('xd-lite-tree-mode', mode);
+    // collapsed-all: every folder starts shut (click a row to open just that one);
+    // other modes start fully open
+    collapsed = mode === 'collapsed' ? new Set(buildTreePaths()) : new Set();
+  }
+  function buildTreePaths() {
+    // every collapsible dir path of the current tree
+    const acc = [];
+    const walk = (node) => {
+      for (const d of node.dirs.values()) {
+        acc.push(d.path);
+        walk(d);
+      }
+    };
+    walk(buildTree());
+    return acc;
+  }
+  function renderTreeModeBtn() {
+    const b = $('compactTreeBtn');
+    const m = TREE_MODES[treeMode];
+    b.textContent = m.icon;
+    b.title = m.title;
+  }
+  $('compactTreeBtn').addEventListener('click', () => {
+    const order = ['collapsed', 'compact', 'full'];
+    applyTreeMode(order[(order.indexOf(treeMode) + 1) % order.length]);
+    renderTreeModeBtn();
+    renderSidebar();
+  });
+  renderTreeModeBtn();
 
   // -------------------------------------------------------- sidebar resizing
 
@@ -2232,25 +2292,25 @@ button { font-family: var(--ui-font); }
 .side-resize:hover, body.resizing .side-resize {
   background: color-mix(in srgb, var(--accent) 40%, transparent);
 }
-.side-head { padding: 10px 12px; border-bottom: 1px solid var(--border); }
+.side-head { padding: 8px 12px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
 .head-line {
   display: flex; align-items: center; gap: 4px;
   font-size: 13px; font-weight: 600; min-width: 0;
 }
 .hsep { color: var(--fg-subtle); font-weight: 400; }
 .repo-name {
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; max-width: 42%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; max-width: 55%;
 }
-.branch-name { color: var(--accent); white-space: nowrap; }
+.branch-name { color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .head-stats { color: var(--fg-muted); white-space: nowrap; font-family: var(--code-font); font-size: 11.5px; }
 .head-stats .sa { color: var(--add-fg); font-style: normal; }
 .head-stats .sd { color: var(--del-fg); font-style: normal; }
 .src-select {
   font-family: var(--ui-font); font-size: 11px; font-weight: 600; color: var(--accent);
   background: var(--card); border: 1px solid var(--border); border-radius: 99px;
-  padding: 2px 6px; cursor: pointer;
-  /* shrink with the sidebar instead of pushing the theme toggle out of the header */
-  flex: 0 1 120px; min-width: 64px; max-width: 190px;
+  padding: 2px 8px; cursor: pointer;
+  /* second header row: takes the full width */
+  width: 100%; flex: 1 1 auto; min-width: 0;
 }
 .src-select:hover { border-color: var(--accent); }
 .src-select:focus { outline: none; border-color: var(--accent); }
@@ -2297,7 +2357,7 @@ body.resizing-v { cursor: row-resize; user-select: none; }
   display: flex; align-items: center; gap: 6px; width: 100%;
   border: none; background: none; color: var(--fg);
   font-size: 12px; text-align: left; cursor: pointer; border-radius: 6px;
-  padding: 3px 8px 3px calc(10px + var(--depth, 0) * 14px);
+  padding: 3px 8px 3px calc(8px + var(--depth, 0) * 9px);
   transition: background .12s;
 }
 .tree-row:hover { background: var(--bg-inset); }
@@ -2542,12 +2602,10 @@ tr.row.hb-hl td:not(.num):not(.sel) { background: var(--bg-subtle); }
         <span class="repo-name" id="repoName" title="${'${REPO_PATH}'}">${'${REPO_NAME}'}</span>
         <span class="hsep">·</span>
         <span class="branch-name" id="branchName"></span>
-        <span class="hsep">·</span>
-        <span class="head-stats" id="stats"></span>
         <span class="flex"></span>
-        <select id="srcSel" class="src-select" title="Diff source — what changes are shown"></select>
-        <button id="themeToggle" class="icon-btn" title="Toggle theme">◐</button>
+        <span class="head-stats" id="stats"></span>
       </div>
+      <select id="srcSel" class="src-select" title="Diff source — what changes are shown"></select>
     </div>
     <div class="side-panels" id="sidePanels">
       <section class="panel" id="panelComments">
@@ -2574,6 +2632,7 @@ tr.row.hb-hl td:not(.num):not(.sel) { background: var(--bg-subtle); }
           <span class="drag-handle" data-paneldrag="tree" title="Drag to move panel">⠿</span>
           <span class="panel-title">Files</span>
           <span class="flex"></span>
+          <button id="compactTreeBtn" class="icon-btn" title="Compact tree — collapse folders without own edits into one row (ru/sbrt/ufs)">»</button>
           <span class="panel-count" id="fileCount"></span>
         </div>
         <div class="panel-scroll" id="tree">
